@@ -12,7 +12,7 @@ interface AuthContextType {
   userProfile: UserProfile | null;
   loading: boolean;
   signIn: (email: string, password: string) => Promise<void>;
-  signUp: (email: string, password: string, additionalData?: { firstName?: string; lastName?: string }) => Promise<void>;
+  signUp: (email: string, password: string, additionalData?: { firstName?: string; lastName?: string; experienceLevel?: 'beginner' | 'intermediate' | 'advanced' }) => Promise<void>;
   signOut: () => Promise<void>;
   updateProfile: (updates: Partial<UserProfile>) => Promise<void>;
 }
@@ -69,7 +69,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Profile will be loaded in the onAuthStateChanged listener
   };
 
-  const signUp = async (email: string, password: string, additionalData?: { firstName?: string; lastName?: string }) => {
+  const signUp = async (email: string, password: string, additionalData?: { firstName?: string; lastName?: string; experienceLevel?: 'beginner' | 'intermediate' | 'advanced' }) => {
     const userCredential = await createUserWithEmailAndPassword(auth, email, password);
     
     // Create user profile in main users collection with friends array

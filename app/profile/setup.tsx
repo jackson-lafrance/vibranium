@@ -18,11 +18,12 @@ export default function ProfileSetup() {
   const [weightKg, setWeightKg] = useState(userProfile?.weightKg?.toString() || '');
   const [age, setAge] = useState(userProfile?.age?.toString() || '');
   const [gender, setGender] = useState<'male' | 'female' | 'other'>(userProfile?.gender || 'male');
+  const [experienceLevel, setExperienceLevel] = useState<'beginner' | 'intermediate' | 'advanced'>(userProfile?.experienceLevel || 'beginner');
   const [saving, setSaving] = useState(false);
 
   const handleSave = async () => {
-    if (!heightCm || !weightKg || !age) {
-      Alert.alert('Missing Information', 'Please fill in all fields for accurate calorie calculations.');
+    if (!heightCm || !weightKg || !age || !experienceLevel) {
+      Alert.alert('Missing Information', 'Please fill in all fields (including experience level).');
       return;
     }
 
@@ -51,7 +52,8 @@ export default function ProfileSetup() {
         heightCm: height,
         weightKg: weight,
         age: ageNum,
-        gender,
+  gender,
+  experienceLevel,
       });
       
       Alert.alert('Profile Updated', 'Your profile has been updated for accurate calorie calculations!', [
@@ -148,6 +150,23 @@ export default function ProfileSetup() {
                   Other
                 </Text>
               </TouchableOpacity>
+            </View>
+          </View>
+
+          <View style={styles.inputGroup}>
+            <Text style={styles.inputLabel}>Training Experience</Text>
+            <View style={styles.genderButtons}>
+              {(['beginner','intermediate','advanced'] as const).map(level => (
+                <TouchableOpacity
+                  key={level}
+                  style={[styles.genderButton, experienceLevel === level && styles.genderButtonSelected]}
+                  onPress={() => setExperienceLevel(level)}
+                >
+                  <Text style={[styles.genderButtonText, experienceLevel === level && styles.genderButtonTextSelected]}>
+                    {level.charAt(0).toUpperCase()+level.slice(1)}
+                  </Text>
+                </TouchableOpacity>
+              ))}
             </View>
           </View>
         </View>

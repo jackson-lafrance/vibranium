@@ -17,6 +17,7 @@ export default function EditProfileScreen() {
   const [firstName, setFirstName] = useState(userProfile?.firstName || '');
   const [lastName, setLastName] = useState(userProfile?.lastName || '');
   const [displayName, setDisplayName] = useState(userProfile?.displayName || '');
+  const [experienceLevel, setExperienceLevel] = useState<'beginner' | 'intermediate' | 'advanced'>(userProfile?.experienceLevel || 'beginner');
   const [loading, setLoading] = useState(false);
   const router = useRouter();
 
@@ -27,6 +28,7 @@ export default function EditProfileScreen() {
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         displayName: displayName.trim(),
+  experienceLevel,
       });
       
       Alert.alert('Success', 'Profile updated successfully!', [
@@ -76,6 +78,21 @@ export default function EditProfileScreen() {
             value={displayName}
             onChangeText={setDisplayName}
           />
+
+          <Text style={styles.label}>Training Experience</Text>
+          <View style={styles.experienceButtons}>
+            {(['beginner','intermediate','advanced'] as const).map(level => (
+              <TouchableOpacity
+                key={level}
+                style={[styles.experienceButton, experienceLevel === level && styles.experienceButtonSelected]}
+                onPress={() => setExperienceLevel(level)}
+              >
+                <Text style={[styles.experienceButtonText, experienceLevel === level && styles.experienceButtonTextSelected]}>
+                  {level.charAt(0).toUpperCase()+level.slice(1)}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
 
           <TouchableOpacity 
             style={styles.saveButton}
@@ -176,6 +193,31 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 16,
     fontWeight: '600',
+  },
+  experienceButtons: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  experienceButton: {
+    flex: 1,
+    backgroundColor: '#1C1C1E',
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#333333',
+  },
+  experienceButtonSelected: {
+    backgroundColor: '#333333',
+    borderColor: '#FFFFFF',
+  },
+  experienceButtonText: {
+    fontSize: 14,
+    color: '#CCCCCC',
+    fontWeight: '500',
+  },
+  experienceButtonTextSelected: {
+    color: '#FFFFFF',
   },
   backButton: {
     position: 'absolute',

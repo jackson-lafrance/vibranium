@@ -18,13 +18,14 @@ export default function SignUpScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [experienceLevel, setExperienceLevel] = useState<'beginner' | 'intermediate' | 'advanced' | ''>('');
   const [loading, setLoading] = useState(false);
   const { signUp } = useAuth();
   const router = useRouter();
 
   const handleSignUp = async () => {
-    if (!firstName || !lastName || !email || !password || !confirmPassword) {
-      Alert.alert('Error', 'Please fill in all fields');
+    if (!firstName || !lastName || !email || !password || !confirmPassword || !experienceLevel) {
+      Alert.alert('Error', 'Please fill in all fields (including experience level)');
       return;
     }
 
@@ -40,7 +41,7 @@ export default function SignUpScreen() {
 
     setLoading(true);
     try {
-      await signUp(email, password, { firstName, lastName });
+  await signUp(email, password, { firstName, lastName, experienceLevel: experienceLevel as any });
       router.replace('/(tabs)/dashboard');
     } catch (error: any) {
       Alert.alert('Error', error.message);
@@ -101,6 +102,22 @@ export default function SignUpScreen() {
             autoComplete="new-password"
             textContentType="newPassword"
           />
+          <View style={styles.experienceContainer}>
+            <Text style={styles.experienceLabel}>Training Experience Level (required)</Text>
+            <View style={styles.experienceButtons}>
+              {(['beginner','intermediate','advanced'] as const).map(level => (
+                <TouchableOpacity
+                  key={level}
+                  style={[styles.experienceButton, experienceLevel === level && styles.experienceButtonSelected]}
+                  onPress={() => setExperienceLevel(level)}
+                >
+                  <Text style={[styles.experienceButtonText, experienceLevel === level && styles.experienceButtonTextSelected]}>
+                    {level.charAt(0).toUpperCase() + level.slice(1)}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
 
           <TouchableOpacity 
             style={styles.signUpButton}
@@ -192,5 +209,38 @@ const styles = StyleSheet.create({
   backButtonText: {
     color: '#FFFFFF',
     fontSize: 18,
+  },
+  experienceContainer: {
+    marginTop: 10,
+  },
+  experienceLabel: {
+    fontSize: 14,
+    color: '#CCCCCC',
+    marginBottom: 8,
+  },
+  experienceButtons: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  experienceButton: {
+    flex: 1,
+    backgroundColor: '#111111',
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#333333',
+  },
+  experienceButtonSelected: {
+    backgroundColor: '#333333',
+    borderColor: '#FFFFFF',
+  },
+  experienceButtonText: {
+    color: '#CCCCCC',
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  experienceButtonTextSelected: {
+    color: '#FFFFFF',
   },
 });

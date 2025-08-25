@@ -16,6 +16,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { AIChatService, ChatMessage, ChatSession } from '../services/aiChatService';
 import { useAuthContext } from '../hooks/useAuthContext';
 import { VibraniumTheme } from '../constants/VibraniumTheme';
+import { Workout, WorkoutService } from '../services/workoutService';
+import { parseWorkoutFromText } from '../services/aiWorkoutParser';
 
 interface ChatBubbleProps {
   message: ChatMessage;
@@ -24,30 +26,33 @@ interface ChatBubbleProps {
   showTimestamp: boolean;
 }
 
-const ChatBubble: React.FC<ChatBubbleProps> = ({ message, isUser, groupedAbove, showTimestamp }) => {
-  return (
+const ChatBubble: React.FC<ChatBubbleProps & { showAddPreset?: boolean; onAddPreset?: (m: ChatMessage) => void; adding?: boolean; }> = ({ message, isUser, groupedAbove, showTimestamp, showAddPreset, onAddPreset, adding }) => (
+  <View style={[
+    styles.bubbleContainer,
+    isUser ? styles.userBubbleContainer : styles.aiBubbleContainer,
+    groupedAbove && (isUser ? styles.groupedUserContainer : styles.groupedAiContainer)
+  ]}>
     <View style={[
-      styles.bubbleContainer,
-      isUser ? styles.userBubbleContainer : styles.aiBubbleContainer,
-      groupedAbove && (isUser ? styles.groupedUserContainer : styles.groupedAiContainer)
+      styles.bubble,
+      isUser ? styles.userBubble : styles.aiBubble,
+      groupedAbove && (isUser ? styles.userBubbleGrouped : styles.aiBubbleGrouped)
     ]}>
-      <View style={[
-        styles.bubble,
-        isUser ? styles.userBubble : styles.aiBubble,
-        groupedAbove && (isUser ? styles.userBubbleGrouped : styles.aiBubbleGrouped)
-      ]}>
-        <Text style={[styles.bubbleText, isUser ? styles.userBubbleText : styles.aiBubbleText]}>
-          {message.content}
+      <Text style={[styles.bubbleText, isUser ? styles.userBubbleText : styles.aiBubbleText]}>
+        {message.content}
+      </Text>
+      {showTimestamp && (
+        <Text style={[styles.timestamp, isUser ? styles.userTimestamp : styles.aiTimestamp]}>
+          {new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
         </Text>
-        {showTimestamp && (
-          <Text style={[styles.timestamp, isUser ? styles.userTimestamp : styles.aiTimestamp]}>
-            {new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-          </Text>
-        )}
-      </View>
+      )}
+      {showAddPreset && onAddPreset && (
+        <TouchableOpacity style={styles.addPresetButton} onPress={() => onAddPreset(message)} disabled={adding}>
+          <Text style={styles.addPresetButtonText}>{adding ? 'Saving...' : 'Add Preset'}</Text>
+        </TouchableOpacity>
+      )}
     </View>
-  );
-};
+  </View>
+);
 
 interface ChatInterfaceProps {
   session?: ChatSession;
@@ -60,6 +65,8 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({ session: initialSe
   const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [session, setSession] = useState<ChatSession | null>(initialSession || null);
+  const [pendingWorkoutMap, setPendingWorkoutMap] = useState<Record<string, ReturnType<typeof parseWorkoutFromText> | null>>({});
+  const [addingPresetId, setAddingPresetId] = useState<string | null>(null);
   const listRef = useRef<FlatList<ChatMessage>>(null);
   const insets = useSafeAreaInsets();
 
@@ -88,17 +95,65 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({ session: initialSe
       const diffNext = Math.abs(new Date(nextChrono.timestamp).getTime() - new Date(item.timestamp).getTime());
       if (diffNext < 5 * 60 * 1000) showTimestamp = false; // middle of group
     }
+    const parsed = item.role === 'assistant' ? pendingWorkoutMap[item.id] : null;
     return (
       <ChatBubble
         message={item}
         isUser={item.role === 'user'}
         groupedAbove={groupedAbove}
         showTimestamp={showTimestamp}
+        showAddPreset={!!parsed}
+        adding={addingPresetId === item.id}
+        onAddPreset={handleAddPreset}
       />
     );
-  }, [orderedMessages]);
+  }, [orderedMessages, pendingWorkoutMap, addingPresetId]);
 
   const keyExtractor = useCallback((item: ChatMessage) => item.id, []);
+
+  // Parse assistant messages for workout structure
+  useEffect(() => {
+    const last = messages[messages.length - 1];
+    if (last && last.role === 'assistant' && pendingWorkoutMap[last.id] === undefined) {
+      const parsed = parseWorkoutFromText(last.content);
+      setPendingWorkoutMap(prev => ({ ...prev, [last.id]: parsed }));
+    }
+  }, [messages, pendingWorkoutMap]);
+
+  const handleAddPreset = async (message: ChatMessage) => {
+    if (!user) return;
+    const parsed = pendingWorkoutMap[message.id];
+    if (!parsed || addingPresetId) return;
+    setAddingPresetId(message.id);
+    try {
+      // Enrich with estimated numeric loads before saving
+      const enriched = await AIChatService.enrichParsedWorkout(parsed, user);
+      const workoutId = await WorkoutService.saveWorkout({
+        name: enriched.name,
+        description: enriched.description,
+        exercises: enriched.exercises,
+        userId: user.uid,
+      }, user as any);
+      const confirm: ChatMessage = {
+        id: (Date.now()+5).toString(),
+        role: 'assistant',
+        content: `Preset saved: ${enriched.name} (ID: ${workoutId})`,
+        timestamp: new Date(),
+      };
+      setMessages(prev => [...prev, confirm]);
+      setPendingWorkoutMap(prev => ({ ...prev, [message.id]: null }));
+    } catch (e:any) {
+      const err: ChatMessage = {
+        id: (Date.now()+6).toString(),
+        role: 'assistant',
+        content: 'Failed to save preset: ' + (e?.message || 'Unknown error'),
+        timestamp: new Date(),
+      };
+      setMessages(prev => [...prev, err]);
+    } finally {
+      setAddingPresetId(null);
+    }
+  };
 
   const sendMessage = async () => {
     if (!inputText.trim() || !user || isLoading) return;
@@ -118,15 +173,46 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({ session: initialSe
 
       setMessages(prev => [...prev, userMessage]);
 
-      // Send to AI service
-      const aiResponse = await AIChatService.sendMessage(
-        userMessageText,
-        user,
-        session?.id
-      );
-
-      // Update messages with AI response
-      setMessages(prev => [...prev, aiResponse]);
+      // Command: generate workout template
+      if (/^\/(create|ai)?\s*workout/i.test(userMessageText) || userMessageText.startsWith('/aiworkout')) {
+        const prompt = userMessageText.replace(/^\/(create|ai)?\s*workout/i, '').replace('/aiworkout', '').trim() || 'general strength session';
+        try {
+          const aiThinking: ChatMessage = {
+            id: (Date.now()+2).toString(),
+            role: 'assistant',
+            content: 'Generating a tailored workout template...'
+            ,timestamp: new Date()
+          };
+          setMessages(prev=>[...prev, aiThinking]);
+          const { workoutId, workout } = await AIChatService.generateWorkoutTemplate(user, prompt);
+          const summaryLines = workout.exercises.map((ex, idx)=> `${idx+1}. ${ex.name} (${ex.sets.length} sets @ rest ${ex.restTime}s)`).join('\n');
+          const aiResponse: ChatMessage = {
+            id: (Date.now()+3).toString(),
+            role: 'assistant',
+            content: `Workout saved: ${workout.name}\nDescription: ${workout.description || 'N/A'}\nID: ${workoutId}\nExercises:\n${summaryLines}\nYou can edit it in your presets.`,
+            timestamp: new Date(),
+          };
+          setMessages(prev => [...prev, aiResponse]);
+        } catch (e:any) {
+          const errMsg: ChatMessage = {
+            id: (Date.now()+4).toString(),
+            role: 'assistant',
+            content: 'Failed to generate workout template. ' + (e?.message || 'Try again.'),
+            timestamp: new Date()
+          };
+          setMessages(prev=>[...prev, errMsg]);
+        }
+      } else {
+        // Normal chat to AI
+        const aiResponse = await AIChatService.sendMessage(
+          userMessageText,
+          user,
+          session?.id
+        );
+  setMessages(prev => [...prev, aiResponse]);
+  const parsed = parseWorkoutFromText(aiResponse.content);
+  setPendingWorkoutMap(prev => ({ ...prev, [aiResponse.id]: parsed }));
+      }
 
       // Update session if callback provided
       if (onSessionUpdate && session) {
@@ -216,6 +302,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({ session: initialSe
           value={inputText}
           onChangeText={setInputText}
           placeholder="Ask about training plans, race strategy, technique tips, or performance analysis..."
+          // Quick hint for command usage
           placeholderTextColor={VibraniumTheme.colors.textMuted}
           multiline
           maxLength={500}
@@ -410,6 +497,19 @@ const styles = StyleSheet.create({
     flex: 1,
     marginBottom: 0,
     marginRight: VibraniumTheme.spacing.sm,
+  },
+  addPresetButton: {
+    marginTop: VibraniumTheme.spacing.sm,
+    backgroundColor: VibraniumTheme.colors.primary,
+    borderRadius: VibraniumTheme.borderRadius.md,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    alignSelf: 'flex-start',
+  },
+  addPresetButtonText: {
+    color: VibraniumTheme.colors.text,
+    fontSize: VibraniumTheme.typography.caption.fontSize,
+    fontWeight: '500'
   },
 });
 

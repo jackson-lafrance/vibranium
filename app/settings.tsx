@@ -12,6 +12,8 @@ import Svg, { Path } from 'react-native-svg';
 import { router } from 'expo-router';
 import { useStrava } from '../hooks/useStrava';
 import { useAuthContext } from '../hooks/useAuthContext';
+import { userService, UserProfile } from '../services/userService';
+import { TextInput } from 'react-native';
 
 export default function Settings() {
   const { user } = useAuthContext();
@@ -28,10 +30,29 @@ export default function Settings() {
 
   const [lastSyncDate, setLastSyncDate] = useState<Date | null>(null);
   const [isImporting, setIsImporting] = useState(false);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [savingLoads, setSavingLoads] = useState(false);
+  const [loadConfigDraft, setLoadConfigDraft] = useState<{[k:string]: string}>({});
 
   useEffect(() => {
     if (isConnected) {
       loadLastSyncDate();
+    }
+    if (user) {
+      userService.getUserProfile(user.uid).then(p => {
+        if (p) {
+          setProfile(p as UserProfile);
+          const cfg = p.loadPercentageConfig || {};
+          setLoadConfigDraft({
+            squat: (cfg.squat ?? 0.6).toString(),
+            deadlift: (cfg.deadlift ?? 0.7).toString(),
+            bench: (cfg.bench ?? 0.5).toString(),
+            press: (cfg.press ?? 0.3).toString(),
+            row: (cfg.row ?? 0.4).toString(),
+            lunge: (cfg.lunge ?? 0.3).toString(),
+          });
+        }
+      }).catch(e=>console.warn('profile load error', e));
     }
   }, [isConnected]);
 
@@ -41,6 +62,26 @@ export default function Settings() {
       setLastSyncDate(date);
     } catch (error) {
       console.error('Error loading last sync date:', error);
+    }
+  };
+
+  const handleSaveLoadPercents = async () => {
+    if (!user) return;
+    setSavingLoads(true);
+    try {
+      const parsed: any = {};
+      Object.entries(loadConfigDraft).forEach(([k,v]) => {
+        const num = parseFloat(v);
+        if (!isNaN(num) && num > 0 && num < 2) parsed[k] = parseFloat(num.toFixed(3));
+      });
+      await userService.updateUserProfile(user.uid, { loadPercentageConfig: { ...parsed, updatedAt: Date.now() } });
+      const updated = await userService.getUserProfile(user.uid);
+      setProfile(updated);
+      Alert.alert('Saved', 'AI load percentages updated');
+    } catch (e) {
+      Alert.alert('Error', 'Failed to save load percentages');
+    } finally {
+      setSavingLoads(false);
     }
   };
 
@@ -224,6 +265,26 @@ export default function Settings() {
             </View>
           </View>
         </View>
+
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>AI Load % (fraction of bodyweight)</Text>
+          <Text style={styles.helperText}>Adjust base multipliers used when AI estimates starting weights. Typical range 0.2 - 1.2. Leave blanks for defaults.</Text>
+          {['squat','deadlift','bench','press','row','lunge'].map(key => (
+            <View key={key} style={styles.loadRow}>
+              <Text style={styles.loadLabel}>{key}</Text>
+              <TextInput
+                style={styles.loadInput}
+                keyboardType="decimal-pad"
+                value={loadConfigDraft[key] ?? ''}
+                onChangeText={(t)=> setLoadConfigDraft(d=>({...d,[key]:t}))}
+                placeholder="0.60"
+              />
+            </View>
+          ))}
+          <TouchableOpacity style={[styles.connectButton, styles.saveButton]} disabled={savingLoads} onPress={handleSaveLoadPercents}>
+            {savingLoads ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.connectButtonText}>Save Load %</Text>}
+          </TouchableOpacity>
+        </View>
       </View>
     </SafeAreaView>
   );
@@ -318,4 +379,36 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '500',
   },
+  helperText: {
+    fontSize: 12,
+    color: '#666',
+    marginBottom: 8,
+  },
+  loadRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#fff',
+    padding: 12,
+    borderRadius: 12,
+    marginBottom: 6,
+  },
+  loadLabel: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '500',
+    textTransform: 'capitalize'
+  },
+  loadInput: {
+    width: 70,
+    borderWidth: 1,
+    borderColor: '#ccc',
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    textAlign: 'center'
+  },
+  saveButton: {
+    backgroundColor: '#007AFF',
+    marginTop: 8,
+  }
 });

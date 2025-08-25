@@ -156,7 +156,12 @@ export default function WorkoutsScreen() {
   };
 
   const renderWorkoutItem = ({ item }: { item: Workout }) => (
-    <TouchableOpacity style={styles.workoutCard} onPress={() => handleWorkoutPress(item)}>
+    <TouchableOpacity
+      style={styles.workoutCard}
+      onPress={() => handleWorkoutPress(item)}
+      onLongPress={() => handleDeleteWorkout(item)}
+      delayLongPress={500}
+    >
       <View style={styles.workoutContent}>
         <Text style={styles.workoutName}>{item.name}</Text>
         <Text style={styles.exerciseCount}>{item.exercises.length} exercises</Text>

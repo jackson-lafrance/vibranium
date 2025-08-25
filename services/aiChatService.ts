@@ -4,6 +4,7 @@ import { WorkoutSessionService, WorkoutSession } from './workoutSessionService';
 import { UserProfile } from './userService';
 import { User } from 'firebase/auth';
 import { ComprehensiveWorkoutDataService, ComprehensiveWorkoutData } from './comprehensiveWorkoutDataService';
+import { computeEstimatedLoad, BODYWEIGHT_ONLY_PATTERN_CORE, BODYWEIGHT_ONLY_PATTERN_ENRICH, BODYWEIGHT_ONLY_PATTERN_FINAL, BANNED_CARDIO_PATTERN, SCHEME_LIKE_PATTERN, WEIGHTED_MOVEMENT_PATTERN } from '../utils';
 
 export interface ChatMessage {
   id: string;
@@ -57,6 +58,391 @@ export class AIChatService {
       // Clean up extra whitespace
       .replace(/\n{3,}/g, '\n\n')
       .trim();
+  }
+
+  /**
+   * Generate a structured workout template (preset) via AI and save it for the user.
+   * Returns the saved workout (with ID) if successful.
+   * The AI is forced to output strict JSON; we defensively parse & validate.
+   */
+  static async generateWorkoutTemplate(
+    user: User,
+    userPrompt: string
+  ): Promise<{ workoutId: string; workout: Workout }> {
+    // Gather user context (lighter than full chat system prompt to save tokens)
+  const userWorkoutContext = await this.getUserWorkoutContext(user);
+  const { comprehensiveData } = userWorkoutContext;
+  const userWeightKg = comprehensiveData.userProfile?.weightKg || null;
+    const recent = comprehensiveData.recentSessions.slice(0, 5).map(s => ({
+      name: s.workoutName,
+      type: s.workoutType || s.activityType,
+      durationMin: Math.round((s.duration || 0) / 60),
+      date: new Date(s.completedAt).toISOString().split('T')[0]
+    }));
+    const commonExercises = Object.keys(comprehensiveData.exerciseHistory).slice(0, 15);
+
+  const loadCfg = comprehensiveData.userProfile?.loadPercentageConfig || {};
+  const exp = comprehensiveData.userProfile?.experienceLevel || 'intermediate';
+  const system = `You are an elite strength coach inside the Vibranium app. DESIGN EXACTLY ONE STRENGTH TRAINING WORKOUT TEMPLATE OPTIMIZED FOR HYPERTROPHY.
+
+USER PROFILE CONTEXT:
+- Bodyweight: ${userWeightKg ? userWeightKg + 'kg' : 'unknown'}
+- Experience: ${exp}
+- Custom load % (fractions of bodyweight): squat ${loadCfg.squat ?? 0.6}, deadlift ${loadCfg.deadlift ?? 0.7}, bench ${loadCfg.bench ?? 0.5}, press ${loadCfg.press ?? 0.3}, row ${loadCfg.row ?? 0.4}, lunge ${loadCfg.lunge ?? 0.3}
+
+CONSTRAINTS:
+- Strength only (NO pure cardio: run, jog, bike, cycle, ride, swim, row, rowing, elliptical, treadmill, peloton, spin). If requested, reinterpret as strength support.
+- Do NOT output REST as an exercise line.
+- Hypertrophy focus: EACH EXERCISE MUST HAVE EXACTLY 2 WORKING SETS taken to (near) technical failure (RIR 0-1) in the 6-10 rep range.
+- Reps: output a SINGLE integer between 6 and 10 (no ranges). Favor 6-8 on big compounds, 8-10 on accessories.
+- Provide per-set weights using bodyweight * multiplier where applicable. Use BW if strictly bodyweight only.
+
+OUTPUT: STRICT JSON ONLY. NO commentary.
+JSON schema: { "name": string, "description": string, "exercises": [ { "name": string, "restTime": string, "sets": [ { "reps": string, "weight": string } ] } ] }
+
+RULES:
+- 5-7 exercises preferred (3-4 compound/primary, 2-3 accessory/core).
+- Allowed movement categories: squat, hinge, horizontal push, vertical push, horizontal pull, vertical pull, single-leg, core, posterior chain accessory.
+- Prohibited words in exercise name: run, jog, bike, cycle, ride, swim, row, rowing, elliptical, treadmill, peloton, spin.
+- Prefer user's common exercises when relevant: ${commonExercises.join(', ')}.
+- Weight: if bodyweight use "BW" else output pounds ONLY (integer, no unit) rounding to nearest 5 lb using bodyweight * multiplier above and experience scaling (beginner ~0.75x, intermediate 1.0x, advanced 1.15x). Never output kg.
+- restTime 30-120 seconds (compounds toward 90-120, accessories 45-75).
+- Tailor to prompt & last sessions: ${recent.map(r=>r.name+"("+r.type+"-"+r.durationMin+"m)").join(', ')}.
+- If user prompt is vague, bias toward balanced hypertrophy stimulus (push/pull/legs/core).
+- Add final implicit progressive intent inside description (e.g. Progress load when both sets hit 10 reps with solid form).`;
+
+    const messages = [
+      { role: 'system', content: system },
+      { role: 'user', content: userPrompt }
+    ];
+
+    const response = await this.callOpenAIWithRetry(messages, 2);
+    const raw = response.choices?.[0]?.message?.content || '';
+
+    // Extract JSON (remove any accidental wrapping)
+    const jsonString = this.extractJson(raw);
+    let parsed: any;
+    try {
+      parsed = JSON.parse(jsonString);
+    } catch (e) {
+      throw new Error('Failed to parse AI workout JSON');
+    }
+
+    // Validate & normalize
+  const experience = comprehensiveData.userProfile?.experienceLevel as ('beginner'|'intermediate'|'advanced'|undefined);
+  const workoutValidated = this.normalizeGeneratedWorkout(
+    parsed,
+    user.uid,
+    userWeightKg || undefined,
+    experience,
+    comprehensiveData.userProfile?.loadPercentageConfig,
+    comprehensiveData.exerciseHistory
+  );
+
+    // Persist via WorkoutService
+  const fakeUser: any = { uid: user.uid, email: (user as any).email };
+  const workoutId = await WorkoutService.saveWorkout({
+      name: workoutValidated.name,
+      description: workoutValidated.description || '',
+      exercises: workoutValidated.exercises,
+      userId: user.uid,
+    }, fakeUser);
+
+  const workout: Workout = {
+      name: workoutValidated.name,
+      description: workoutValidated.description || '',
+      exercises: workoutValidated.exercises,
+      userId: user.uid,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    return { workoutId, workout };
+  }
+
+  /**
+   * Enrich a heuristically parsed workout (from plain text chat) by estimating weights
+   * for any non bodyweight-only exercises whose sets are still "BW".
+   */
+  static async enrichParsedWorkout(template: { name: string; description: string; exercises: any[] }, user: User) {
+    if (!template || !Array.isArray(template.exercises)) return template;
+    // Reuse comprehensive context for user profile details (weight, experience, load cfg)
+    let weightKg: number | undefined; let exp: 'beginner'|'intermediate'|'advanced'|undefined; let loadCfg: any;
+    try {
+      const ctx = await this.getUserWorkoutContext(user);
+      weightKg = ctx.comprehensiveData.userProfile?.weightKg;
+      exp = ctx.comprehensiveData.userProfile?.experienceLevel as any;
+      loadCfg = ctx.comprehensiveData.userProfile?.loadPercentageConfig;
+    } catch {}
+    const bwKg = (weightKg && weightKg>0) ? weightKg : 75; // fallback assumed bodyweight
+    const bwLb = bwKg * 2.20462;
+    const multExp = exp==='advanced'?1.15:exp==='beginner'?0.75:1.0;
+    const base = {
+      squat: loadCfg?.squat ?? 0.6,
+      deadlift: loadCfg?.deadlift ?? 0.7,
+      bench: loadCfg?.bench ?? 0.5,
+      press: loadCfg?.press ?? 0.3,
+      row: loadCfg?.row ?? 0.4,
+      lunge: loadCfg?.lunge ?? 0.3,
+    };
+  // Use enriched bodyweight pattern (broader list) for enrichment phase
+  const bodyweightOnlyPattern = BODYWEIGHT_ONLY_PATTERN_ENRICH;
+    const estimate = (name: string): string => {
+      const n = name.toLowerCase();
+      let pct = 0;
+      if (/deadlift|rdl|hinge|good morning|trap bar/.test(n)) pct = base.deadlift;
+      else if (/front squat/.test(n)) pct = base.squat * 0.9;
+      else if (/squat|leg press/.test(n)) pct = base.squat;
+      else if (/incline bench/.test(n)) pct = base.bench * 0.85;
+      else if (/bench|chest press|dumbbell bench/.test(n)) pct = base.bench;
+      else if (/press|overhead|shoulder/.test(n)) pct = base.press;
+      else if (/row|pull|lat pulldown|pulldown|pull-down|seated row|cable row/.test(n)) pct = base.row;
+      else if (/lunge|split squat|step-up/.test(n)) pct = base.lunge;
+      else if (/hip thrust|glute bridge/.test(n)) pct = base.deadlift * 0.8;
+      else if (/curl|bicep|biceps/.test(n)) pct = 0.25;
+      else if (/tricep|triceps|extension/.test(n)) pct = 0.2;
+      else if (/lateral raise|raise/.test(n)) pct = 0.15;
+      else if (/leg curl|hamstring curl/.test(n)) pct = 0.4;
+      else if (/leg extension/.test(n)) pct = 0.35;
+      else if (/calf raise/.test(n)) pct = 0.6;
+      else return 'BW';
+      pct *= multExp;
+      let est = bwLb * pct;
+      if (exp==='beginner') est = Math.min(est, bwLb*0.9);
+      est = Math.round(est/5)*5;
+      return Math.max(15, est).toString();
+    };
+    template.exercises.forEach(ex => {
+      if (!ex || !Array.isArray(ex.sets)) return;
+      const isBodyweight = bodyweightOnlyPattern.test((ex.name||'').toLowerCase());
+      if (isBodyweight) return;
+      const allBw = ex.sets.every((s: any)=> (s.weight||'').toString().trim().toUpperCase()==='BW' || !s.weight);
+      if (allBw) {
+        let est = estimate(ex.name||'');
+        if (est==='BW') { // generic fallback 30% bw
+          let fallback = bwLb * multExp * 0.3;
+          fallback = Math.round(fallback/5)*5;
+          est = Math.max(10, fallback).toString();
+        }
+        ex.sets.forEach((s: any)=> { s.weight = est; });
+      } else {
+        ex.sets.forEach((s: any)=> {
+          if (!s.weight || s.weight.toString().trim().toUpperCase()==='BW') {
+            let est = estimate(ex.name||'');
+            if (est==='BW') {
+              let fallback = bwLb * multExp * 0.3;
+              fallback = Math.round(fallback/5)*5;
+              est = Math.max(10, fallback).toString();
+            }
+            s.weight = est;
+          } else {
+            // Ensure numeric weight has no units & round to nearest 5
+            const num = parseInt(s.weight.toString().replace(/[^0-9]/g,'')) || 0;
+            if (num>0) s.weight = (Math.round(num/5)*5).toString(); else {
+              let est = estimate(ex.name||'');
+              if (est==='BW') {
+                let fallback = bwLb * multExp * 0.3;
+                fallback = Math.round(fallback/5)*5;
+                est = Math.max(10, fallback).toString();
+              }
+              s.weight = est;
+            }
+          }
+        });
+      }
+    });
+  // Replace any remaining BW (including true bodyweight moves) with numeric placeholder so UI never shows BW
+  const placeholder = Math.max(15, Math.round((bwLb*0.4*multExp)/5)*5).toString();
+  template.exercises.forEach(ex => { if (ex && Array.isArray(ex.sets)) ex.sets.forEach((s:any)=> { if ((s.weight||'').toUpperCase()==='BW') s.weight = placeholder; }); });
+  // Hypertrophy enforcement: exactly 2 sets 6-10 reps
+  template.exercises.forEach((ex:any, eIdx:number)=> {
+    if (!ex || !Array.isArray(ex.sets)) return;
+    if (ex.sets.length>2) ex.sets = ex.sets.slice(0,2);
+    while (ex.sets.length<2) ex.sets.push({ id: `${Date.now()}_${eIdx}_${ex.sets.length}`, reps: '8', weight: 'BW' });
+    ex.sets.forEach((s:any)=> { const r = parseInt((s.reps||'').toString())||8; const c = Math.max(6, Math.min(10, r)); s.reps = c.toString(); });
+  });
+    return template;
+  }
+
+  // Attempt to isolate the JSON substring from the model output
+  private static extractJson(text: string): string {
+    // If already starts with { and ends with } assume clean
+    const trimmed = text.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) return trimmed;
+    const first = trimmed.indexOf('{');
+    const last = trimmed.lastIndexOf('}');
+    if (first !== -1 && last !== -1 && last > first) {
+      return trimmed.substring(first, last + 1);
+    }
+    return trimmed; // fallback (will likely fail JSON.parse & surface error)
+  }
+
+  // Validate and coerce AI-produced workout into internal shape
+  static normalizeGeneratedWorkout(
+    data: any,
+    userId: string,
+    userWeightKg?: number,
+    experienceLevel?: 'beginner' | 'intermediate' | 'advanced',
+    loadCfg?: any,
+    exerciseHistory?: Record<string, any>
+  ): {
+    name: string; description: string; exercises: Array<{ id: string; name: string; restTime: string; sets: Array<{ id: string; reps: string; weight: string; }>}>;
+  } {
+    if (!data || typeof data !== 'object') throw new Error('Invalid workout object');
+  const name = (data.name || 'AI Workout').toString().slice(0, 40).trim();
+  const description = (data.description || '').toString().slice(0, 140);
+    const exercisesRaw = Array.isArray(data.exercises) ? data.exercises : [];
+    const banned = BANNED_CARDIO_PATTERN;
+    const estimateLoad = (exerciseName: string, targetReps?: number): string => {
+      return computeEstimatedLoad({
+        exerciseName,
+        targetReps,
+        userWeightKg,
+        experienceLevel,
+        loadCfg,
+        exerciseHistory
+      });
+    };
+    const schemeLike = SCHEME_LIKE_PATTERN;
+  const exercises = exercisesRaw.slice(0, 12).map((ex: any, idx: number) => {
+      const exName = (ex?.name || `Exercise ${idx + 1}`).toString().slice(0, 60).trim();
+      if (banned.test(exName)) return null;
+      if (/(main set|strength circuit|circuit|warm[- ]?up|cool[- ]?down|finisher|activation|primer|round \d+|section \d+)/i.test(exName.toLowerCase())) return null;
+      if (schemeLike.test(exName.toLowerCase())) return null; // skip lines like "4 sets of 6-10 reps"
+      const restTimeNum = parseInt(ex?.restTime) || 60;
+      const restTime = Math.min(300, Math.max(20, restTimeNum)).toString();
+      const setsRaw = Array.isArray(ex?.sets) ? ex.sets : [];
+  const bodyweightOnlyPattern = BODYWEIGHT_ONLY_PATTERN_CORE;
+  const sets = setsRaw.slice(0, 8).map((s: any, sIdx: number) => {
+        let repsStr = (s?.reps || '10').toString();
+        repsStr = repsStr.replace(/[^0-9]/g, '') || '10';
+        let weightStr = (s?.weight ?? 'BW').toString().trim();
+        if (weightStr.toLowerCase() === 'bodyweight') weightStr = 'BW';
+        if (weightStr !== 'BW') {
+          const w = parseInt(weightStr.replace(/[^0-9]/g, '')) || 0;
+          weightStr = w.toString();
+        }
+        const weightedCandidate = !bodyweightOnlyPattern.test(exName.toLowerCase());
+        if (weightStr === 'BW' && weightedCandidate) {
+          const repsNum = parseInt(repsStr) || undefined;
+          let est = estimateLoad(exName, repsNum);
+          if (est === 'BW') {
+            const bwKgFallback = (userWeightKg && userWeightKg > 0) ? userWeightKg : 75;
+            let bwLbFallback = bwKgFallback * 2.20462 * (experienceLevel === 'advanced' ? 1.15 : experienceLevel === 'intermediate' ? 1.0 : 0.75) * 0.3;
+            bwLbFallback = Math.round(bwLbFallback / 5) * 5;
+            est = Math.max(10, bwLbFallback).toString();
+          }
+          weightStr = est;
+        }
+        return { id: `${Date.now()}_${idx}_${sIdx}`, reps: repsStr, weight: weightStr || 'BW' };
+      });
+      // Hypertrophy protocol: exactly 2 working sets
+      if (sets.length > 2) sets.splice(2);
+      while (sets.length < 2) sets.push({ id: `${Date.now()}_${idx}_${sets.length}`, reps: '8', weight: 'BW' });
+      // Enforce rep range 6-10
+  sets.forEach((s: any) => {
+        const r = parseInt((s.reps||'').toString()) || 8;
+        const clamped = Math.max(6, Math.min(10, r));
+        s.reps = clamped.toString();
+      });
+      // If all sets ended as BW for a barbell pattern, upgrade with estimate
+      const needsLoad = sets.every((s: { weight: string })=> s.weight === 'BW') && !bodyweightOnlyPattern.test(exName.toLowerCase());
+      if (needsLoad) {
+        const repsNum = parseInt(sets[0]?.reps)||undefined;
+        let est = estimateLoad(exName, repsNum);
+        if (est === 'BW') {
+          const bwKgFallback = (userWeightKg && userWeightKg > 0) ? userWeightKg : 75;
+          let bwLbFallback = bwKgFallback * 2.20462 * (experienceLevel === 'advanced' ? 1.15 : experienceLevel === 'intermediate' ? 1.0 : 0.75) * 0.3;
+          bwLbFallback = Math.round(bwLbFallback / 5) * 5;
+          est = Math.max(10, bwLbFallback).toString();
+        }
+        sets.forEach((s: { weight: string })=> { if (s.weight === 'BW') s.weight = est; });
+      }
+      // If any set has zero/blank reps, patch it
+  sets.forEach((st: any) => { if (!st.reps || st.reps === '0') st.reps = '10'; if (!st.weight) st.weight = 'BW'; });
+      return { id: `${Date.now()}_${idx}`, name: exName, restTime, sets };
+    }).filter((e: any) => e && e.name);
+    // Fallback: if all skipped, fabricate a minimal template
+    if (exercises.length === 0) {
+      const fallbackName = 'Compound Strength';
+      return {
+        name: name || fallbackName,
+        description,
+        exercises: [
+          { id: `${Date.now()}_0`, name: 'Back Squat', restTime: '120', sets: [1,2].map(i=>({ id: `${Date.now()}_0_${i}`, reps: '8', weight: estimateLoad('Back Squat') })) },
+          { id: `${Date.now()}_1`, name: 'Bench Press', restTime: '90', sets: [1,2].map(i=>({ id: `${Date.now()}_1_${i}`, reps: '8', weight: estimateLoad('Bench Press') })) },
+          { id: `${Date.now()}_2`, name: 'Bent Over Row', restTime: '90', sets: [1,2].map(i=>({ id: `${Date.now()}_2_${i}`, reps: '8', weight: estimateLoad('Row') })) },
+        ]
+      };
+    }
+    // Second pass: convert lingering BW on first set for weighted patterns if ALL sets BW
+    const weightedPattern = WEIGHTED_MOVEMENT_PATTERN;
+  exercises.forEach((ex: { name: string; sets: { weight: string; reps?: string }[] }) => {
+      if (weightedPattern.test(ex.name.toLowerCase())) {
+        const allBw = ex.sets.every((s: { weight: string }) => s.weight === 'BW');
+        if (allBw) {
+          const repsRawA = ex.sets[0]?.reps;
+          const repsNum = repsRawA ? parseInt(repsRawA) : undefined;
+          const est = estimateLoad(ex.name, repsNum);
+          ex.sets.forEach((s: { weight: string }) => { s.weight = est; });
+        }
+      }
+    });
+      // Absolute final pass: if any set remains BW for non bodyweight-only movement, assign estimated load
+      const bodyweightOnlyFinal = BODYWEIGHT_ONLY_PATTERN_FINAL; // already broader than core; keep as final guard
+  exercises.forEach((ex: { name: string; sets: { weight: string; reps?: string }[] }) => {
+        if (bodyweightOnlyFinal.test(ex.name.toLowerCase())) return;
+        const anyBw = ex.sets.some(s => s.weight === 'BW');
+        if (anyBw) {
+          const repsRawB = ex.sets[0]?.reps;
+          const repsNum = repsRawB ? parseInt(repsRawB) : undefined;
+          const est = estimateLoad(ex.name, repsNum);
+          if (est !== 'BW') ex.sets.forEach(s => { if (s.weight === 'BW') s.weight = est; });
+        }
+      });
+  // Hard numeric enforcement: replace any remaining BW with placeholder (even true bodyweight) per user size & experience
+  exercises.forEach((ex: { name: string; sets: { weight: string; reps?: string }[] }) => {
+    ex.sets.forEach(s => {
+      if (s.weight === 'BW') {
+        const repsNum = ex.sets[0]?.reps ? parseInt(ex.sets[0].reps as string) : undefined;
+        let est = estimateLoad(ex.name, repsNum);
+        if (est === 'BW') { // still pattern missed; derive generic heavier fallback per category heuristic
+          const n = ex.name.toLowerCase();
+          const bwRef = (userWeightKg && userWeightKg>0? userWeightKg:75)*2.20462;
+          let mult = 0.5; // default mid load
+          if (/deadlift|hinge|rdl/.test(n)) mult = 1.2;
+          else if (/squat|lunge|leg press/.test(n)) mult = 0.9;
+          else if (/bench|press|chest/.test(n)) mult = 0.7;
+          else if (/row|pull|pulldown/.test(n)) mult = 0.65;
+          else if (/curl|bicep/.test(n)) mult = 0.35;
+          else if (/tricep|extension/.test(n)) mult = 0.3;
+          else if (/raise/.test(n)) mult = 0.2;
+          else if (/calf/.test(n)) mult = 0.9;
+          est = Math.round((bwRef*mult)/5)*5 + '';
+        }
+        s.weight = est;
+      }
+    });
+  });
+      return { name, description, exercises };
+  }
+
+  // computeEstimatedLoad moved to utils/loadEstimation.ts
+
+  /** Lightweight validator (exposed for tests) */
+  static validateWorkoutShape(workout: any): { valid: boolean; errors: string[] } {
+    const errors: string[] = [];
+    if (!workout || typeof workout !== 'object') errors.push('not object');
+    if (!workout.name) errors.push('missing name');
+    if (!Array.isArray(workout.exercises) || workout.exercises.length === 0) errors.push('no exercises');
+    else {
+      workout.exercises.forEach((ex: any, i: number) => {
+        if (!ex.name) errors.push(`ex[${i}] no name`);
+        if (!Array.isArray(ex.sets) || ex.sets.length === 0) errors.push(`ex[${i}] no sets`);
+        else ex.sets.forEach((s: any, j: number) => { if (!s.reps) errors.push(`ex[${i}].set[${j}] no reps`); });
+      });
+    }
+    return { valid: errors.length === 0, errors };
   }
 
   /**

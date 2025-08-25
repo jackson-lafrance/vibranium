@@ -17,6 +17,7 @@ import {
   Timestamp
 } from 'firebase/firestore';
 import { db } from '../firebase.config';
+import { toDate } from '../utils/firestoreMapping';
 import { User } from 'firebase/auth';
 import { UserProfile } from './userService';
 import { userService } from './userService';
@@ -189,8 +190,8 @@ export class FriendsService {
             toUserEmail: data.toUserEmail,
             toUserName: data.toUserName,
             status: data.status,
-            createdAt: data.createdAt?.toDate() || new Date(),
-            updatedAt: data.updatedAt?.toDate() || new Date(),
+            createdAt: data.createdAt ? toDate(data.createdAt) : new Date(),
+            updatedAt: data.updatedAt ? toDate(data.updatedAt) : new Date(),
           });
         }
       });

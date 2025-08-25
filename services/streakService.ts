@@ -2,6 +2,7 @@ import { User } from 'firebase/auth';
 import { doc, getDoc, setDoc, updateDoc, collection, query, where, orderBy, getDocs } from 'firebase/firestore';
 import { db } from '../firebase.config';
 import { WorkoutSessionService } from './workoutSessionService';
+import { toDate } from '../utils/firestoreMapping';
 
 export interface StreakData {
   userId: string;
@@ -28,9 +29,10 @@ export class StreakService {
           userId: data.userId,
           currentStreak: data.currentStreak || 0,
           longestStreak: data.longestStreak || 0,
-          lastWorkoutDate: data.lastWorkoutDate ? data.lastWorkoutDate.toDate() : null,
-          streakStartDate: data.streakStartDate ? data.streakStartDate.toDate() : null,
-          updatedAt: data.updatedAt ? data.updatedAt.toDate() : new Date(),
+            // Use shared toDate helper for safety (handles native Date, Timestamp, undefined)
+          lastWorkoutDate: data.lastWorkoutDate ? toDate(data.lastWorkoutDate) : null,
+          streakStartDate: data.streakStartDate ? toDate(data.streakStartDate) : null,
+          updatedAt: data.updatedAt ? toDate(data.updatedAt) : new Date(),
         };
       } else {
         // Initialize streak data for new user

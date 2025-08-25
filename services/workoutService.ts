@@ -14,6 +14,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase.config';
 import { User } from 'firebase/auth';
+import { mapWorkoutDoc } from '../utils/firestoreMapping';
 
 export interface WorkoutSet {
   id: string;
@@ -112,20 +113,7 @@ export class WorkoutService {
 
       const querySnapshot = await getDocs(workoutsQuery);
       const workouts: Workout[] = [];
-
-      querySnapshot.forEach((doc) => {
-        const data = doc.data();
-        workouts.push({
-          id: doc.id,
-          name: data.name,
-          description: data.description,
-          exercises: data.exercises,
-          userId: data.userId,
-          createdAt: data.createdAt?.toDate() || new Date(),
-          updatedAt: data.updatedAt?.toDate() || new Date(),
-          lastCompletedAt: data.lastCompletedAt?.toDate() || undefined,
-        });
-      });
+      querySnapshot.forEach(d => { workouts.push(mapWorkoutDoc(d.id, d.data())); });
 
       // Sort by creation date (newest first)
       return workouts.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
@@ -176,22 +164,9 @@ export class WorkoutService {
   static async getWorkout(workoutId: string): Promise<Workout | null> {
     try {
       const workoutDoc = await getDoc(doc(db, 'workouts', workoutId));
-      
-      if (!workoutDoc.exists()) {
-        return null;
-      }
-
+      if (!workoutDoc.exists()) { return null; }
       const data = workoutDoc.data();
-      return {
-        id: workoutDoc.id,
-        name: data.name,
-        description: data.description,
-        exercises: data.exercises,
-        userId: data.userId,
-        createdAt: data.createdAt?.toDate() || new Date(),
-        updatedAt: data.updatedAt?.toDate() || new Date(),
-        lastCompletedAt: data.lastCompletedAt?.toDate() || undefined,
-      };
+      return mapWorkoutDoc(workoutDoc.id, data);
     } catch (error) {
       console.error('Error getting workout:', error);
       throw error;

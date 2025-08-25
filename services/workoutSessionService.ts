@@ -13,6 +13,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase.config';
 import { User } from 'firebase/auth';
+import { mapWorkoutSessionDoc } from '../utils/firestoreMapping';
 
 export interface CompletedSet {
   exerciseName: string;
@@ -100,36 +101,7 @@ export class WorkoutSessionService {
 
       const querySnapshot = await getDocs(sessionsQuery);
       const sessions: WorkoutSession[] = [];
-
-      querySnapshot.forEach((doc) => {
-        const data = doc.data();
-        sessions.push({
-          id: doc.id,
-          userId: data.userId,
-          workoutId: data.workoutId,
-          workoutName: data.workoutName,
-          workoutDescription: data.workoutDescription,
-          workoutType: data.workoutType || 'strength', // Support both strength and cardio
-          activityType: data.activityType,
-          exercises: data.exercises || [],
-          duration: data.duration,
-          totalSets: data.totalSets || 0,
-          completedSets: data.completedSets || 0,
-          completedAt: data.completedAt?.toDate() || new Date(),
-          notes: data.notes,
-          // Strava-specific fields
-          stravaActivityId: data.stravaActivityId,
-          distance: data.distance,
-          averageSpeed: data.averageSpeed,
-          maxSpeed: data.maxSpeed,
-          elevationGain: data.elevationGain,
-          averageHeartrate: data.averageHeartrate,
-          maxHeartrate: data.maxHeartrate,
-          calories: data.calories,
-          imported: data.imported,
-          importedAt: data.importedAt?.toDate(),
-        });
-      });
+      querySnapshot.forEach(d => { sessions.push(mapWorkoutSessionDoc(d.id, d.data())); });
 
       // Sort by completedAt in JavaScript since we can't use orderBy yet
       sessions.sort((a, b) => b.completedAt.getTime() - a.completedAt.getTime());
@@ -156,44 +128,10 @@ export class WorkoutSessionService {
   ): Promise<WorkoutSession | null> {
     try {
       const sessionDoc = await getDoc(doc(db, 'workoutSessions', sessionId));
-      
-      if (!sessionDoc.exists()) {
-        return null;
-      }
-      
+      if (!sessionDoc.exists()) { return null; }
       const data = sessionDoc.data();
-      
-      // Verify the session belongs to the current user
-      if (data.userId !== user.uid) {
-        throw new Error('Unauthorized access to workout session');
-      }
-      
-      return {
-        id: sessionDoc.id,
-        userId: data.userId,
-        workoutId: data.workoutId,
-        workoutName: data.workoutName,
-        workoutDescription: data.workoutDescription,
-        workoutType: data.workoutType || 'strength',
-        activityType: data.activityType,
-        exercises: data.exercises || [],
-        duration: data.duration,
-        totalSets: data.totalSets || 0,
-        completedSets: data.completedSets || 0,
-        completedAt: data.completedAt?.toDate() || new Date(),
-        notes: data.notes,
-        // Strava-specific fields
-        stravaActivityId: data.stravaActivityId,
-        distance: data.distance,
-        averageSpeed: data.averageSpeed,
-        maxSpeed: data.maxSpeed,
-        elevationGain: data.elevationGain,
-        averageHeartrate: data.averageHeartrate,
-        maxHeartrate: data.maxHeartrate,
-        calories: data.calories,
-        imported: data.imported,
-        importedAt: data.importedAt?.toDate(),
-      };
+      if (data.userId !== user.uid) throw new Error('Unauthorized access to workout session');
+      return mapWorkoutSessionDoc(sessionDoc.id, data);
     } catch (error) {
       console.error('Error getting workout session:', error);
       throw error;
