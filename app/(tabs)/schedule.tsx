@@ -22,7 +22,60 @@ export default function ScheduleScreen(){
 
   const toggle = (workoutId: string) => { if(!selectDay || !user) return; const current = days[selectDay]||[]; const next = current[0] === workoutId ? [] : [workoutId]; const newDays={...days,[selectDay]:next}; setDays(newDays); WeeklyScheduleService.setDay(user, selectDay, next).catch(()=>{}); };
 
-  const generateAI = async () => { if(!user) return; const selIds = Object.entries(selectedForAI).filter(([_,v])=>v).map(([id])=>id); if(!selIds.length){ Alert.alert('Select workouts'); return; } const plan: Record<string,string[]> = { mon:[],tue:[],wed:[],thu:[],fri:[],sat:[],sun:[] }; let i=0; for(const wid of selIds){ if(i>=DAYS.length) break; const day = DAYS[i]; plan[day] = [wid]; i++; } await WeeklyScheduleService.setAll(user, plan); setDays(plan); setAiModal(false); };
+  const generateAI = async () => {
+    if(!user) return;
+    const selIds = Object.entries(selectedForAI).filter(([_,v])=>v).map(([id])=>id);
+    if(!selIds.length){ Alert.alert('Select workouts'); return; }
+    // Extract muscle groups from exercise names (simple keyword mapping)
+    const MUSCLE_KEYWORDS: Record<string,string[]> = {
+      chest:['chest','bench','press','pushup','dumbbell fly','pec'],
+      back:['back','row','pullup','pulldown','lat','deadlift'],
+      legs:['leg','squat','quad','ham','glute','calf','lunge','deadlift'],
+      shoulders:['shoulder','overhead','lateral','raise','deltoid'],
+      arms:['bicep','tricep','curl','extension','skullcrusher','dip'],
+      core:['core','ab','plank','crunch','situp','leg raise','oblique','rotation'],
+    };
+    const detectMuscles = (w: Workout): string[] => {
+      const hit = new Set<string>();
+      const allNames = [w.name, ...w.exercises.map(e=>e.name)];
+      const lower = allNames.join(' ').toLowerCase();
+      Object.entries(MUSCLE_KEYWORDS).forEach(([group, keys])=>{ if(keys.some(k=> lower.includes(k))) hit.add(group); });
+      if(!hit.size) hit.add('other');
+      return [...hit];
+    };
+    // Build metadata
+    const meta = selIds.map(id=>{ const w = workouts.find(x=>x.id===id)!; return { id, muscles: detectMuscles(w) }; });
+    // 48h rest across week => avoid placing same muscle within 2 day distance; treat week cyclically but we have fixed 7 days so greedy forward.
+    const plan: Record<string,string[]> = { mon:[],tue:[],wed:[],thu:[],fri:[],sat:[],sun:[] };
+    const lastUsed: Record<string, number> = {}; // muscle -> day index
+    const dayIndices = [...DAYS.keys()];
+    // Sort workouts by number of muscles (bigger first) to place complex sessions earlier
+    meta.sort((a,b)=> b.muscles.length - a.muscles.length);
+    for(const w of meta){
+      let placed=false;
+      // Try each day in order, prioritize empty days then those with least conflicts
+      for(const di of dayIndices){
+        const dayKey = DAYS[di];
+        if(plan[dayKey].length) continue; // single workout per day
+        const violates = w.muscles.some(m => lastUsed[m] !== undefined && (di - lastUsed[m]) < 2);
+        if(!violates){
+          plan[dayKey] = [w.id];
+          w.muscles.forEach(m=> lastUsed[m]=di);
+          placed=true; break;
+        }
+      }
+      if(!placed){
+        // If not placed due to rest constraints, place in first empty slot ignoring rest (better to schedule than drop)
+        for(const di of dayIndices){
+          const dayKey = DAYS[di];
+            if(!plan[dayKey].length){ plan[dayKey]=[w.id]; w.muscles.forEach(m=> lastUsed[m]=di); placed=true; break; }
+        }
+      }
+    }
+    await WeeklyScheduleService.setAll(user, plan);
+    setDays(plan);
+    setAiModal(false);
+  };
 
   const exportICS = async () => { const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Vibranium//EN']; const today=new Date(); const mondayOffset=(today.getDay()+6)%7; const monday=new Date(today.getFullYear(), today.getMonth(), today.getDate()-mondayOffset); DAYS.forEach((d,i)=>{ const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate()+i); const ds=date.toISOString().slice(0,10).replace(/-/g,''); (days[d]||[]).forEach(id=>{ const w=workouts.find(x=>x.id===id); if(!w) return; const stamp=new Date(); const uid=`${id}-${d}@vibranium`; lines.push('BEGIN:VEVENT'); lines.push(`UID:${uid}`); lines.push(`DTSTAMP:${stamp.toISOString().replace(/[-:]/g,'').split('.')[0]}Z`); lines.push(`DTSTART;VALUE=DATE:${ds}`); lines.push(`DTEND;VALUE=DATE:${ds}`); lines.push(`SUMMARY:${w.name.replace(/,/g,' ')}`); if(w.description) lines.push(`DESCRIPTION:${w.description.replace(/\n/g,' ').replace(/,/g,' ')}`); lines.push('END:VEVENT'); }); }); lines.push('END:VCALENDAR'); const ics=lines.join('\n'); try { if(Platform.OS==='web'){ const blob=new Blob([ics],{type:'text/calendar'}); const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download='vibranium-week.ics'; a.click(); URL.revokeObjectURL(url);} else { await Share.share({ message: ics }); } } catch(e){ Alert.alert('Export failed'); } };
 
