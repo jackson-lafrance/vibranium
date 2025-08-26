@@ -289,7 +289,7 @@ RULES:
     name: string; description: string; exercises: Array<{ id: string; name: string; restTime: string; sets: Array<{ id: string; reps: string; weight: string; }>}>;
   } {
     if (!data || typeof data !== 'object') throw new Error('Invalid workout object');
-  const name = (data.name || 'AI Workout').toString().slice(0, 40).trim();
+  let name = (data.name || 'AI Workout').toString().slice(0, 40).trim();
   const description = (data.description || '').toString().slice(0, 140);
     const exercisesRaw = Array.isArray(data.exercises) ? data.exercises : [];
     const banned = BANNED_CARDIO_PATTERN;
@@ -364,15 +364,16 @@ RULES:
     }).filter((e: any) => e && e.name);
     // Fallback: if all skipped, fabricate a minimal template
     if (exercises.length === 0) {
-      const fallbackName = 'Compound Strength';
+      const fallbackExercises = [
+        { id: `${Date.now()}_0`, name: 'Back Squat', restTime: '120', sets: [1,2].map(i=>({ id: `${Date.now()}_0_${i}`, reps: '8', weight: estimateLoad('Back Squat') })) },
+        { id: `${Date.now()}_1`, name: 'Bench Press', restTime: '90', sets: [1,2].map(i=>({ id: `${Date.now()}_1_${i}`, reps: '8', weight: estimateLoad('Bench Press') })) },
+        { id: `${Date.now()}_2`, name: 'Bent Over Row', restTime: '90', sets: [1,2].map(i=>({ id: `${Date.now()}_2_${i}`, reps: '8', weight: estimateLoad('Row') })) },
+      ];
+      const genName = this.deriveWorkoutName(fallbackExercises.map(e=>e.name));
       return {
-        name: name || fallbackName,
+        name: (name && !/ai workout/i.test(name)) ? name : genName,
         description,
-        exercises: [
-          { id: `${Date.now()}_0`, name: 'Back Squat', restTime: '120', sets: [1,2].map(i=>({ id: `${Date.now()}_0_${i}`, reps: '8', weight: estimateLoad('Back Squat') })) },
-          { id: `${Date.now()}_1`, name: 'Bench Press', restTime: '90', sets: [1,2].map(i=>({ id: `${Date.now()}_1_${i}`, reps: '8', weight: estimateLoad('Bench Press') })) },
-          { id: `${Date.now()}_2`, name: 'Bent Over Row', restTime: '90', sets: [1,2].map(i=>({ id: `${Date.now()}_2_${i}`, reps: '8', weight: estimateLoad('Row') })) },
-        ]
+        exercises: fallbackExercises
       };
     }
     // Second pass: convert lingering BW on first set for weighted patterns if ALL sets BW
@@ -424,7 +425,81 @@ RULES:
       }
     });
   });
+  const exerciseNames = exercises.map((e: any)=>e.name);
+      const auto = this.deriveWorkoutName(exerciseNames);
+      if (/^(ai workout|workout)$/i.test(name) || name.length < 5 || /day \d+/i.test(name)) name = auto;
       return { name, description, exercises };
+  }
+
+  private static deriveWorkoutName(exNames: string[]): string {
+    const lower = exNames.map(n=>n.toLowerCase());
+    const count = (r:RegExp)=>lower.filter(n=>r.test(n)).length;
+    const any = (r:RegExp)=>lower.some(n=>r.test(n));
+    const R = {
+      quad: /(back squat|front squat|squat|leg press|leg extension|hack squat)/i,
+      hinge: /(deadlift|rdl|romanian|good morning|hinge|trap bar)/i,
+      lunge: /(lunge|split squat|step-up|bulgarian)/i,
+      glute: /(hip thrust|glute bridge|hip extension)/i,
+      ham: /(leg curl|hamstring|nordic)/i,
+      calf: /(calf)/i,
+      chest: /(bench|chest press|fly|push[- ]?up|incline)/i,
+      back: /(row|pull|pulldown|pull-down|chin-up|pull-up|lat)/i,
+      shoulder: /(overhead|shoulder press|military press|lateral raise|rear delt|arnold press|delt|raise)/i,
+      biceps: /(curl|bicep)/i,
+      triceps: /(tricep|extension|pushdown|skull crusher|dip)/i,
+      core: /(plank|crunch|hollow|leg raise|knee raise|ab|core|sit-up)/i
+    } as const;
+    const lowerCount = count(R.quad)+count(R.hinge)+count(R.lunge)+count(R.glute)+count(R.ham)+count(R.calf);
+    const upperCount = count(R.chest)+count(R.back)+count(R.shoulder)+count(R.biceps)+count(R.triceps);
+    const isolationUpper = count(R.biceps)+count(R.triceps)+count(R.shoulder);
+    // Helper for stable variant selection
+    const pick = (base:string, variants:string[]): string => {
+      if (!variants.length) return base;
+      const key = lower.join('|');
+      let hash = 0; for (let i=0;i<key.length;i++) hash = (hash*31 + key.charCodeAt(i))>>>0;
+      return variants[hash % variants.length];
+    };
+    // Pure lower
+    if (lowerCount>0 && upperCount===0) {
+      const quad = count(R.quad); const hinge = count(R.hinge); const glute = count(R.glute)+count(R.ham);
+      if (quad && hinge && glute) return pick('Lower Body', ['Lower Body Power','Lower Strength','Lower Push/Pull','Leg Day','Lower Compound Day']);
+      if (hinge && glute && !quad) return pick('Posterior Chain', ['Posterior Chain Focus','Glutes & Hamstrings','Hip Hinge Day']);
+      if (quad && !hinge && !glute) return pick('Quad Focus', ['Quads & Accessories','Squat Focus','Quad Emphasis']);
+      if (glute && quad && !hinge) return pick('Glutes & Quads', ['Glute Quad Builder','Lower Hypertrophy','Leg Growth']);
+      return pick('Lower Body', ['Leg Session','Lower Builder','Leg Hypertrophy']);
+    }
+    // Pure upper
+    if (upperCount>0 && lowerCount===0) {
+      const chest = count(R.chest); const back = count(R.back); const shoulders = count(R.shoulder); const bi = count(R.biceps); const tri = count(R.triceps);
+      const push = chest + shoulders + tri; const pull = back + bi;
+      if (push && !pull) {
+        if (chest && tri && shoulders) return pick('Push Day', ['Push Hypertrophy','Chest Shoulders Triceps','Chest Press & Delts','Upper Push']);
+        if (chest && tri) return pick('Chest & Triceps', ['Chest + Tris','Chest Press & Triceps','Press & Triceps']);
+        if (shoulders && tri && !chest) return pick('Shoulders & Triceps', ['Delts & Tris','Overhead & Triceps']);
+        if (chest && shoulders && !tri) return pick('Chest & Shoulders', ['Pressing Day','Chest & Delts']);
+      }
+      if (pull && !push) {
+        if (back && bi && shoulders) return pick('Pull Day', ['Back Shoulders Biceps','Upper Pull','Back & Arms']);
+        if (back && bi) return pick('Back & Biceps', ['Lats & Biceps','Rows & Biceps','Pull Hypertrophy']);
+        if (back && shoulders && !bi) return pick('Back & Shoulders', ['Rows & Delts','Back + Delts']);
+      }
+      if (push && pull) {
+        if (chest && back && (bi||tri)) return pick('Upper Body', ['Upper Compound Day','Upper Hypertrophy','Upper Mixed']);
+      }
+      if (isolationUpper>3 && !count(R.chest) && !count(R.back)) return pick('Arms & Shoulders', ['Shoulders & Arms','Delts & Arms Pump','Arm Focus']);
+      return pick('Upper Body', ['Upper Session','Upper Builder','Upper Hypertrophy']);
+    }
+    // Mixed upper & lower
+    if (upperCount>0 && lowerCount>0) {
+      const chest = count(R.chest); const back = count(R.back);
+      if (chest && back && lowerCount>=2) return pick('Full Body', ['Full Body Compound','Full Body Strength','Full Body Hypertrophy','Full Body Builder']);
+      if (lowerCount>upperCount*1.5) return pick('Lower Emphasis Full Body', ['Full Body (Lower Bias)','Full Body Lower Focus']);
+      if (upperCount>lowerCount*1.5) return pick('Upper Emphasis Full Body', ['Full Body (Upper Bias)','Full Body Upper Focus']);
+      return pick('Full Body', ['Full Body Mix','Total Body Builder','Total Body Hypertrophy']);
+    }
+    // Core only / fallback
+    if (any(R.core) && lowerCount===0 && upperCount===0) return pick('Core Session', ['Core & Stability','Abs & Core','Core Strength']);
+    return pick('Hypertrophy Day', ['Growth Session','Hypertrophy Builder','Muscle Builder']);
   }
 
   // computeEstimatedLoad moved to utils/loadEstimation.ts
