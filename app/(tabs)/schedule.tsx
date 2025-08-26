@@ -117,14 +117,14 @@ export default function ScheduleScreen(){
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.actionsRow}>
-  <TouchableOpacity style={styles.actionButton} onPress={openAIModal}><Text style={styles.actionText}>AI Schedule</Text></TouchableOpacity>
-        <TouchableOpacity style={styles.actionButton} onPress={exportICS}><Text style={styles.actionText}>Export ICS</Text></TouchableOpacity>
+        <TouchableOpacity style={[styles.actionButton, styles.actionPrimary]} onPress={openAIModal}><Text style={styles.actionText}>AI Schedule</Text></TouchableOpacity>
+        <TouchableOpacity style={[styles.actionButton, styles.actionSecondary]} onPress={exportICS}><Text style={styles.actionText}>Export ICS</Text></TouchableOpacity>
       </View>
       <View style={styles.statusWrapper}>{loading && <ActivityIndicator style={{margin:12}}/>}{!loading && error && <Text style={styles.errorText}>{error}</Text>}{!loading && !error && workouts.length===0 && <Text style={styles.emptyText}>Create workouts to schedule</Text>}</View>
-      <ScrollView contentContainerStyle={styles.weekList}>{DAYS.map(d=>{ const ids=days[d]||[]; return (
-        <TouchableOpacity key={d} style={styles.weekRow} onPress={()=> setSelectDay(d)}>
-          <Text style={styles.weekDay}>{LABEL[d]}</Text>
-          <View style={styles.weekRowWorkouts}>{ids.length? ids.slice(0,1).map(id=>{ const w=workouts.find(x=>x.id===id); return <Text key={id} style={styles.weekWorkout} numberOfLines={1}>{w?.name||''}</Text>; }): <Text style={styles.placeholder}>None</Text>}</View>
+      <ScrollView contentContainerStyle={styles.weekList}>{DAYS.map((d,i)=>{ const ids=days[d]||[]; return (
+        <TouchableOpacity key={d} style={[styles.weekRow, i===0 && styles.weekRowFirst, i===DAYS.length-1 && styles.weekRowLast]} onPress={()=> setSelectDay(d)}>
+          <View style={styles.weekDayCol}><Text style={styles.weekDay}>{LABEL[d]}</Text></View>
+          <View style={styles.weekRowWorkouts}>{ids.length? ids.slice(0,1).map(id=>{ const w=workouts.find(x=>x.id===id); return <Text key={id} style={styles.weekWorkout} numberOfLines={1}>{w?.name||''}</Text>; }): <Text style={styles.placeholder}>Tap to assign</Text>}</View>
         </TouchableOpacity>
       ); })}</ScrollView>
       <Modal visible={!!selectDay} transparent animationType="fade">
@@ -165,15 +165,20 @@ const styles = StyleSheet.create({
   header: {},
   navBtn: {},
   headerTitle: {},
-  actionsRow: { flexDirection:'row', paddingHorizontal: VibraniumTheme.spacing.xl, paddingBottom:12, paddingTop:4 },
-  actionButton: { backgroundColor: VibraniumTheme.colors.primary, paddingHorizontal:14, paddingVertical:8, borderRadius:8 },
-  actionText: { color:'#fff', fontSize:12 },
-  weekList: { paddingBottom:120 },
-  weekRow: { flexDirection:'row', alignItems:'flex-start', paddingHorizontal: VibraniumTheme.spacing.xl, paddingVertical:12, borderBottomWidth:1, borderBottomColor: VibraniumTheme.colors.border },
-  weekDay: { width:90, color: VibraniumTheme.colors.text, fontSize:14 },
+  actionsRow: { flexDirection:'row', gap:12, paddingHorizontal: VibraniumTheme.spacing.xl, paddingTop: VibraniumTheme.spacing.lg, paddingBottom: VibraniumTheme.spacing.md },
+  actionButton: { flex:1, paddingVertical:12, borderRadius: VibraniumTheme.borderRadius.lg, alignItems:'center' },
+  actionPrimary: { backgroundColor: VibraniumTheme.colors.primary },
+  actionSecondary: { backgroundColor: VibraniumTheme.colors.surfaceLight },
+  actionText: { color:'#fff', fontSize:14, fontWeight:'600' },
+  weekList: { paddingHorizontal: VibraniumTheme.spacing.xl, paddingBottom: VibraniumTheme.spacing.xxxxl },
+  weekRow: { flexDirection:'row', alignItems:'center', paddingVertical:16, paddingHorizontal:16, backgroundColor: VibraniumTheme.colors.surfaceElevated, borderRadius:16, marginBottom:12 },
+  weekRowFirst: { marginTop:4 },
+  weekRowLast: { marginBottom: VibraniumTheme.spacing.xxxl },
+  weekDayCol: { width:96, paddingRight:8 },
+  weekDay: { color: VibraniumTheme.colors.text, fontSize:15, fontWeight:'600' },
   weekRowWorkouts: { flex:1 },
-  weekWorkout: { color: VibraniumTheme.colors.textSecondary, fontSize:12 },
-  placeholder: { color: VibraniumTheme.colors.textMuted, fontSize:12 },
+  weekWorkout: { color: VibraniumTheme.colors.textSecondary, fontSize:14 },
+  placeholder: { color: VibraniumTheme.colors.textMuted, fontSize:14 },
   modalBackdrop: { flex:1, backgroundColor:'rgba(0,0,0,0.5)', alignItems:'center', justifyContent:'center', padding:16 },
   modalCard: { backgroundColor: VibraniumTheme.colors.background, padding:16, borderRadius:12, width:'90%' },
   modalTitle: { ...VibraniumTheme.typography.h3, color: VibraniumTheme.colors.text, marginBottom:12 },
