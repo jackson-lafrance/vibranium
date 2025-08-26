@@ -18,7 +18,22 @@ export default function ScheduleScreen(){
   const [aiModal,setAiModal] = useState(false);
   const [selectedForAI,setSelectedForAI] = useState<Record<string,boolean>>({});
 
-  useEffect(()=>{ if(!user) return; let active=true; (async()=>{ setLoading(true); setError(undefined); try { const w = await WorkoutService.getUserWorkouts(user); if(!active) return; setWorkouts(w); const sched = await WeeklyScheduleService.get(user); if(!active) return; setDays(sched); } catch(e:any){ if(!active) return; setError(e?.message||'Failed loading'); } finally { if(active) setLoading(false);} })(); return ()=>{active=false}; },[user]);
+  useEffect(()=>{ if(!user) return; let active=true; (async()=>{ setLoading(true); setError(undefined); try { const w = await WorkoutService.getUserWorkouts(user); if(!active) return; const sched = await WeeklyScheduleService.get(user); if(!active) return; // validate schedule workouts exist
+        const allIds = new Set(w.map(x=>x.id));
+        const scheduledIds: string[] = DAYS.flatMap(d=> sched[d]||[]);
+        const missing = scheduledIds.filter(id=> !allIds.has(id));
+        if(missing.length){ // reset schedule fully
+          const empty = { mon:[],tue:[],wed:[],thu:[],fri:[],sat:[],sun:[] } as Record<string,string[]>;
+          await WeeklyScheduleService.setAll(user, empty);
+          setDays(empty);
+          setWorkouts(w);
+          Alert.alert('Schedule reset','Some workouts were deleted so the weekly schedule was cleared.');
+        } else { setDays(sched); setWorkouts(w); }
+      } catch(e:any){ if(!active) return; setError(e?.message||'Failed loading'); } finally { if(active) setLoading(false);} })(); return ()=>{active=false}; },[user]);
+
+  const openAIModal = async () => { if(!user) return; try { const latest = await WorkoutService.getUserWorkouts(user); // detect additions
+      if(latest.length !== workouts.length || latest.some(l=> !workouts.find(w=> w.id===l.id))){ setWorkouts(latest); }
+    } catch{} finally { setSelectedForAI({}); setAiModal(true); } };
 
   const toggle = (workoutId: string) => { if(!selectDay || !user) return; const current = days[selectDay]||[]; const next = current[0] === workoutId ? [] : [workoutId]; const newDays={...days,[selectDay]:next}; setDays(newDays); WeeklyScheduleService.setDay(user, selectDay, next).catch(()=>{}); };
 
@@ -102,7 +117,7 @@ export default function ScheduleScreen(){
   return (
     <SafeAreaView style={styles.container}>
       <View style={styles.actionsRow}>
-        <TouchableOpacity style={styles.actionButton} onPress={()=> setAiModal(true)}><Text style={styles.actionText}>AI Schedule</Text></TouchableOpacity>
+  <TouchableOpacity style={styles.actionButton} onPress={openAIModal}><Text style={styles.actionText}>AI Schedule</Text></TouchableOpacity>
         <TouchableOpacity style={styles.actionButton} onPress={exportICS}><Text style={styles.actionText}>Export ICS</Text></TouchableOpacity>
       </View>
       <View style={styles.statusWrapper}>{loading && <ActivityIndicator style={{margin:12}}/>}{!loading && error && <Text style={styles.errorText}>{error}</Text>}{!loading && !error && workouts.length===0 && <Text style={styles.emptyText}>Create workouts to schedule</Text>}</View>
