@@ -96,13 +96,24 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({ session: initialSe
       if (diffNext < 5 * 60 * 1000) showTimestamp = false; // middle of group
     }
     const parsed = item.role === 'assistant' ? pendingWorkoutMap[item.id] : null;
+    // Intent: only allow preset add if user explicitly asked for a workout recently
+    let allowPreset = false;
+    if(parsed){
+      // Find last user message before this assistant message
+      for(let i=index+1;i<orderedMessages.length;i++){ const m = orderedMessages[i]; if(m.role==='user'){ const txt = m.content.toLowerCase();
+          if(/\b(create|generate|build|make)\b.*\b(workout|program|session|routine)\b/.test(txt) || /\/ai?workout/.test(txt) || /^\s*workout:?/i.test(txt)) { allowPreset=true; }
+          break; }
+      }
+      // Additional heuristic: if assistant content itself announces a saved workout we skip (already saved)
+      if(/workout saved:/i.test(item.content)) allowPreset=false;
+    }
     return (
       <ChatBubble
         message={item}
         isUser={item.role === 'user'}
         groupedAbove={groupedAbove}
         showTimestamp={showTimestamp}
-        showAddPreset={!!parsed}
+  showAddPreset={!!parsed && allowPreset}
         adding={addingPresetId === item.id}
         onAddPreset={handleAddPreset}
       />

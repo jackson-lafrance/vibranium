@@ -289,7 +289,7 @@ RULES:
     name: string; description: string; exercises: Array<{ id: string; name: string; restTime: string; sets: Array<{ id: string; reps: string; weight: string; }>}>;
   } {
     if (!data || typeof data !== 'object') throw new Error('Invalid workout object');
-  let name = (data.name || 'AI Workout').toString().slice(0, 40).trim();
+  let name = (data.name || '').toString().slice(0, 40).trim();
   const description = (data.description || '').toString().slice(0, 140);
     const exercisesRaw = Array.isArray(data.exercises) ? data.exercises : [];
     const banned = BANNED_CARDIO_PATTERN;
@@ -425,10 +425,31 @@ RULES:
       }
     });
   });
-  const exerciseNames = exercises.map((e: any)=>e.name);
-      const auto = this.deriveWorkoutName(exerciseNames);
-      if (/^(ai workout|workout)$/i.test(name) || name.length < 5 || /day \d+/i.test(name)) name = auto;
-      return { name, description, exercises };
+      if(!name || /^ai workout$/i.test(name)){
+        const muscles: Record<string, number> = {};
+        const push = (k:string)=>{ muscles[k]=(muscles[k]||0)+1; };
+        const muscleMap: Array<[RegExp,string]> = [
+          [/squat|lunge|leg press|leg curl|leg extension|calf|hamstring|quad|glute|rdl|deadlift|hip thrust/, 'Lower'],
+          [/bench|press|chest|push-up|dip|fly/, 'Chest'],
+          [/row|pulldown|pull-up|chin-up|lat|upper back|rear delt/, 'Back'],
+          [/overhead press|shoulder press|lateral raise|shoulder|delt/, 'Shoulders'],
+          [/bicep|curl/, 'Biceps'],
+          [/tricep|extension|pushdown|skullcrusher/, 'Triceps'],
+          [/ab|core|plank|crunch|leg raise/, 'Core']
+        ];
+        exercises.forEach((e: { name?: string })=>{
+          const n=(e?.name||'').toLowerCase();
+            for(const [rg, label] of muscleMap){ if(rg.test(n)){ push(label); break; } }
+        });
+        const ordered = Object.entries(muscles).sort((a,b)=> b[1]-a[1]).map(e=>e[0]);
+        if(ordered.length){
+          name = ordered.slice(0,3).join(' ') + (ordered.length>1? ' Session':' Workout');
+        } else {
+          const baseNames = exercises.slice(0,3).map((e: { name?: string })=> (e?.name||'').replace(/\b(barbell|dumbbell|machine|cable|seated|standing|incline|flat|decline)\b/gi,'').trim().split(/\s+/).slice(0,2).join(' '));
+          name = baseNames.filter(Boolean).join(' / ').slice(0,40) || 'Workout';
+        }
+      }
+      return { name: name.slice(0,40), description, exercises };
   }
 
   private static deriveWorkoutName(exNames: string[]): string {

@@ -93,9 +93,27 @@ export function parseWorkoutFromText(text: string): ParsedWorkoutTemplate | null
   const sentenceMatch = afterTitle.match(/[^.!?]{10,160}[.!?]/);
   if (sentenceMatch) description = sentenceMatch[0].trim();
 
-  return {
-    name,
-    description: description.slice(0, 140),
-    exercises: strengthExercises.slice(0, 10),
-  };
+  let finalName = name;
+  if(!finalName || /^ai workout$/i.test(finalName)){
+    const ex = strengthExercises.slice(0,10);
+    const muscles: Record<string, number> = {};
+    const push=(k:string)=>{ muscles[k]=(muscles[k]||0)+1; };
+    const muscleMap: Array<[RegExp,string]> = [
+      [/squat|lunge|leg press|leg curl|leg extension|calf|hamstring|quad|glute|rdl|deadlift|hip thrust/, 'Lower'],
+      [/bench|press|chest|push-up|dip|fly/, 'Chest'],
+      [/row|pulldown|pull-up|chin-up|lat|upper back|rear delt/, 'Back'],
+      [/overhead press|shoulder press|lateral raise|shoulder|delt/, 'Shoulders'],
+      [/bicep|curl/, 'Biceps'],
+      [/tricep|extension|pushdown|skullcrusher/, 'Triceps'],
+      [/ab|core|plank|crunch|leg raise/, 'Core']
+    ];
+    ex.forEach(e=>{ const n=(e.name||'').toLowerCase(); for(const [rg,label] of muscleMap){ if(rg.test(n)){ push(label); break; } } });
+    const ordered = Object.entries(muscles).sort((a,b)=> b[1]-a[1]).map(e=>e[0]);
+    if(ordered.length){ finalName = ordered.slice(0,3).join(' ') + (ordered.length>1? ' Session':' Workout'); }
+    else {
+      const base = ex.slice(0,3).map(e=> (e.name||'').replace(/\b(barbell|dumbbell|machine|cable|seated|standing|incline|flat|decline)\b/gi,'').trim().split(/\s+/).slice(0,2).join(' '));
+      finalName = base.filter(Boolean).join(' / ').slice(0,40) || 'Workout';
+    }
+  }
+  return { name: finalName.slice(0,40), description: description.slice(0, 140), exercises: strengthExercises.slice(0, 10) };
 }
