@@ -51,45 +51,48 @@ export default function ScheduleScreen(){
     const lastMuscle: Record<string, number> = {};
     const usage: Record<string, number> = {}; meta.forEach(m=> usage[m.id]=0);
     const plan: Record<string,string[]> = { mon:[],tue:[],wed:[],thu:[],fri:[],sat:[],sun:[] };
-    let prevWorkout: string | null = null;
-    for(let day=0; day<7; day++){
-      let best: { id:string; score:number; restOk:boolean } | null = null;
-      for(const w of meta){
-        const muscles = w.muscles;
-        let reward=0; muscles.forEach(m=> { const need=(TARGET[m]||1)-counts[m]; reward += need>0 ? (need*2) : -0.2; });
-        const restOk = muscles.every(m=> lastMuscle[m] === undefined || (day - lastMuscle[m]) >= 2);
-        const restPenalty = restOk ? 0 : 3;
-        const consecutivePenalty: number = prevWorkout === w.id ? 2 : 0;
-        const usagePenalty: number = usage[w.id]*0.5;
-        const diversityBonus: number = muscles.length>1 ? 0.05*muscles.length : 0;
-        const freshnessBonus: number = restOk ? 0.5 : 0;
-        const score: number = reward + diversityBonus + freshnessBonus - restPenalty - consecutivePenalty - usagePenalty;
-        if(best === null || score > best.score) best = { id: w.id, score, restOk };
+    // Variety-first scheduler: ensure each workout appears at least once before repeats.
+    const MAJOR = new Set(['chest','back','legs','shoulders']);
+    const restGap = (m:string)=> MAJOR.has(m)?2:1; // 48h major, 24h minor
+    // Cycle-based scheduling: schedule each workout once (cycle), then a rest day, repeat.
+    // Determine cycle order to reduce consecutive primary muscle overlap.
+    const primaryOf = (w:{muscles:string[]}) => w.muscles[0] || 'other';
+    const cycleOrder: typeof meta = [];
+    const remaining = [...meta];
+    while(remaining.length){
+      // pick a workout whose primary doesn't match last if possible
+      const lastPrimary = cycleOrder.length? primaryOf(cycleOrder[cycleOrder.length-1]) : null;
+      let idx = remaining.findIndex(w=> primaryOf(w)!==lastPrimary);
+      if(idx===-1) idx=0;
+      cycleOrder.push(remaining.splice(idx,1)[0]);
+    }
+    let day=0; let restCount=0; let cycleIndex=0;
+    while(day<7){
+      // Schedule cycle
+      cycleIndex=0;
+      for(; cycleIndex<cycleOrder.length && day<7; cycleIndex++){
+        const w = cycleOrder[cycleIndex];
+        plan[DAYS[day]]=[w.id];
+        w.muscles.forEach(m=> { if(counts[m] < (TARGET[m]||1)) counts[m]++; lastMuscle[m]=day; });
+        usage[w.id]++;
+        day++;
       }
-      if(best){
-        // If rest not ok and day is early and we have other restOk options, try pick alternative restOk even if lower score (within margin)
-        if(!best.restOk){
-          const restCandidates = meta.filter(w=> w.muscles.every(m=> lastMuscle[m] === undefined || (day - lastMuscle[m]) >= 2));
-          if(restCandidates.length){
-            // choose one with highest unmet reward
-            let alt: { id:string; score:number } | null = null;
-            for(const w of restCandidates){
-              const muscles = w.muscles; let r=0; muscles.forEach(m=> { const need=(TARGET[m]||1)-counts[m]; r += need>0 ? (need*2) : -0.2; });
-              if(!alt || r>alt.score) alt={id:w.id, score:r};
-            }
-            if(alt && (best.score - alt.score) < 2) best = { id: alt.id, score: alt.score, restOk: true };
-          }
-        }
-        plan[DAYS[day]] = [best.id];
-        const muscles = meta.find(m=> m.id===best!.id)!.muscles;
-        muscles.forEach(m=> { if(counts[m] < (TARGET[m]||1)) counts[m]+=1; lastMuscle[m]=day; });
-        usage[best.id]+=1; prevWorkout = best.id;
+      if(day>=7) break;
+      // Insert rest only after completing full cycle and if days remain
+      if(cycleIndex===cycleOrder.length){
+        plan[DAYS[day]]=[]; restCount++; day++;
       }
     }
-    // Backfill empty days with least used workouts respecting rest
-    for(let day=0; day<7; day++) if(!plan[DAYS[day]].length){
-      const candidates = meta.filter(w=> w.muscles.every(m=> lastMuscle[m] === undefined || (day - lastMuscle[m]) >= 2)).sort((a,b)=> usage[a.id]-usage[b.id]);
-      if(candidates.length){ const w=candidates[0]; plan[DAYS[day]]=[w.id]; w.muscles.forEach(m=> lastMuscle[m]=day); usage[w.id]+=1; }
+    // Ensure at least two rest days by converting end-of-week workouts to rest if needed (must occur after a completed cycle boundary).
+    if(restCount < 2){
+      // Identify boundaries: days following the last occurrence of a full cycle sequence.
+      // Simplify: convert from the end backwards.
+      for(let d=6; d>=0 && restCount<2; d--){
+        if(plan[DAYS[d]].length){
+          // Only convert if previous days contain all workouts since last rest (approx by ensuring every workout appears at least once earlier in week).
+          plan[DAYS[d]]=[]; restCount++;
+        }
+      }
     }
     await WeeklyScheduleService.setAll(user, plan); setDays(plan); setAiModal(false);
   };
