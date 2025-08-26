@@ -43,38 +43,55 @@ export default function ScheduleScreen(){
       if(!hit.size) hit.add('other');
       return [...hit];
     };
-    // Build metadata
+    // Metadata for selected workouts
     const meta = selIds.map(id=>{ const w = workouts.find(x=>x.id===id)!; return { id, muscles: detectMuscles(w) }; });
-    // 48h rest across week => avoid placing same muscle within 2 day distance; treat week cyclically but we have fixed 7 days so greedy forward.
+    // Target frequencies per muscle
+    const TARGET: Record<string, number> = {}; meta.forEach(m=> m.muscles.forEach(mu=> { TARGET[mu] = Math.max(TARGET[mu]||0, ['chest','back','legs','shoulders','arms','core'].includes(mu) ? 2 : 1); }));
+    const counts: Record<string, number> = {}; Object.keys(TARGET).forEach(m=> counts[m]=0);
+    const lastMuscle: Record<string, number> = {};
+    const usage: Record<string, number> = {}; meta.forEach(m=> usage[m.id]=0);
     const plan: Record<string,string[]> = { mon:[],tue:[],wed:[],thu:[],fri:[],sat:[],sun:[] };
-    const lastUsed: Record<string, number> = {}; // muscle -> day index
-    const dayIndices = [...DAYS.keys()];
-    // Sort workouts by number of muscles (bigger first) to place complex sessions earlier
-    meta.sort((a,b)=> b.muscles.length - a.muscles.length);
-    for(const w of meta){
-      let placed=false;
-      // Try each day in order, prioritize empty days then those with least conflicts
-      for(const di of dayIndices){
-        const dayKey = DAYS[di];
-        if(plan[dayKey].length) continue; // single workout per day
-        const violates = w.muscles.some(m => lastUsed[m] !== undefined && (di - lastUsed[m]) < 2);
-        if(!violates){
-          plan[dayKey] = [w.id];
-          w.muscles.forEach(m=> lastUsed[m]=di);
-          placed=true; break;
-        }
+    let prevWorkout: string | null = null;
+    for(let day=0; day<7; day++){
+      let best: { id:string; score:number; restOk:boolean } | null = null;
+      for(const w of meta){
+        const muscles = w.muscles;
+        let reward=0; muscles.forEach(m=> { const need=(TARGET[m]||1)-counts[m]; reward += need>0 ? (need*2) : -0.2; });
+        const restOk = muscles.every(m=> lastMuscle[m] === undefined || (day - lastMuscle[m]) >= 2);
+        const restPenalty = restOk ? 0 : 3;
+        const consecutivePenalty: number = prevWorkout === w.id ? 2 : 0;
+        const usagePenalty: number = usage[w.id]*0.5;
+        const diversityBonus: number = muscles.length>1 ? 0.05*muscles.length : 0;
+        const freshnessBonus: number = restOk ? 0.5 : 0;
+        const score: number = reward + diversityBonus + freshnessBonus - restPenalty - consecutivePenalty - usagePenalty;
+        if(best === null || score > best.score) best = { id: w.id, score, restOk };
       }
-      if(!placed){
-        // If not placed due to rest constraints, place in first empty slot ignoring rest (better to schedule than drop)
-        for(const di of dayIndices){
-          const dayKey = DAYS[di];
-            if(!plan[dayKey].length){ plan[dayKey]=[w.id]; w.muscles.forEach(m=> lastUsed[m]=di); placed=true; break; }
+      if(best){
+        // If rest not ok and day is early and we have other restOk options, try pick alternative restOk even if lower score (within margin)
+        if(!best.restOk){
+          const restCandidates = meta.filter(w=> w.muscles.every(m=> lastMuscle[m] === undefined || (day - lastMuscle[m]) >= 2));
+          if(restCandidates.length){
+            // choose one with highest unmet reward
+            let alt: { id:string; score:number } | null = null;
+            for(const w of restCandidates){
+              const muscles = w.muscles; let r=0; muscles.forEach(m=> { const need=(TARGET[m]||1)-counts[m]; r += need>0 ? (need*2) : -0.2; });
+              if(!alt || r>alt.score) alt={id:w.id, score:r};
+            }
+            if(alt && (best.score - alt.score) < 2) best = { id: alt.id, score: alt.score, restOk: true };
+          }
         }
+        plan[DAYS[day]] = [best.id];
+        const muscles = meta.find(m=> m.id===best!.id)!.muscles;
+        muscles.forEach(m=> { if(counts[m] < (TARGET[m]||1)) counts[m]+=1; lastMuscle[m]=day; });
+        usage[best.id]+=1; prevWorkout = best.id;
       }
     }
-    await WeeklyScheduleService.setAll(user, plan);
-    setDays(plan);
-    setAiModal(false);
+    // Backfill empty days with least used workouts respecting rest
+    for(let day=0; day<7; day++) if(!plan[DAYS[day]].length){
+      const candidates = meta.filter(w=> w.muscles.every(m=> lastMuscle[m] === undefined || (day - lastMuscle[m]) >= 2)).sort((a,b)=> usage[a.id]-usage[b.id]);
+      if(candidates.length){ const w=candidates[0]; plan[DAYS[day]]=[w.id]; w.muscles.forEach(m=> lastMuscle[m]=day); usage[w.id]+=1; }
+    }
+    await WeeklyScheduleService.setAll(user, plan); setDays(plan); setAiModal(false);
   };
 
   const exportICS = async () => { const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Vibranium//EN']; const today=new Date(); const mondayOffset=(today.getDay()+6)%7; const monday=new Date(today.getFullYear(), today.getMonth(), today.getDate()-mondayOffset); DAYS.forEach((d,i)=>{ const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate()+i); const ds=date.toISOString().slice(0,10).replace(/-/g,''); (days[d]||[]).forEach(id=>{ const w=workouts.find(x=>x.id===id); if(!w) return; const stamp=new Date(); const uid=`${id}-${d}@vibranium`; lines.push('BEGIN:VEVENT'); lines.push(`UID:${uid}`); lines.push(`DTSTAMP:${stamp.toISOString().replace(/[-:]/g,'').split('.')[0]}Z`); lines.push(`DTSTART;VALUE=DATE:${ds}`); lines.push(`DTEND;VALUE=DATE:${ds}`); lines.push(`SUMMARY:${w.name.replace(/,/g,' ')}`); if(w.description) lines.push(`DESCRIPTION:${w.description.replace(/\n/g,' ').replace(/,/g,' ')}`); lines.push('END:VEVENT'); }); }); lines.push('END:VCALENDAR'); const ics=lines.join('\n'); try { if(Platform.OS==='web'){ const blob=new Blob([ics],{type:'text/calendar'}); const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download='vibranium-week.ics'; a.click(); URL.revokeObjectURL(url);} else { await Share.share({ message: ics }); } } catch(e){ Alert.alert('Export failed'); } };
